@@ -189,6 +189,7 @@ export function speak(text) {
     if (v) u.voice = v;
     // 일부 브라우저는 onend 를 빠뜨린다 — 글자 수로 넉넉히 잡은 시간 뒤에는 끝난 것으로 본다
     const guard = setTimeout(resolve, 2500 + text.length * 180);
+    window.speechSynthesis.resume(); // 크롬이 멈춤 상태로 둔 경우 풀기
     u.onend = () => {
       clearTimeout(guard);
       resolve();
@@ -199,6 +200,22 @@ export function speak(text) {
     };
     window.speechSynthesis.speak(u);
   });
+}
+
+/**
+ * 모바일 크롬은 사용자가 누른 그 순간(클릭 처리 안)에 음성 합성을 한 번 시작해야 뒤에 오는 말도 소리를 낸다.
+ * 마이크 버튼을 누를 때 소리 없는 짧은 말을 먼저 걸어 둔다.
+ */
+export function primeSpeech() {
+  if (!canSpeak()) return;
+  const synth = window.speechSynthesis;
+  synth.cancel();
+  synth.resume();
+  const u = new SpeechSynthesisUtterance(" ");
+  u.lang = "ko-KR";
+  u.volume = 0;
+  synth.speak(u);
+  synth.getVoices(); // 목소리 목록 로딩도 미리
 }
 
 export function stopSpeaking() {

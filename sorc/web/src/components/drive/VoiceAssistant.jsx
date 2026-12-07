@@ -18,6 +18,7 @@ import {
   listenOnce,
   pickCauseTarget,
   preface,
+  primeSpeech,
   speak,
   stopSpeaking,
   waitForFrame,
@@ -206,7 +207,7 @@ export default function VoiceAssistant({ getState, bottom, onOpenChange }) {
   const onMic = () => {
     if (open) return close();
     runRef.current += 1;
-    stopSpeaking();
+    primeSpeech(); // 누른 순간에 음성 출력을 풀어 둔다(모바일 크롬)
     if (!canListen()) {
       // 음성 인식이 없는 브라우저(PC 일부 등) — 누르면 바로 "앞에 왜 막혀?"로 묻는다
       run("");
