@@ -9,6 +9,6 @@ const api = { "/api": { target: "http://127.0.0.1:8787", changeOrigin: true } };
 export default defineConfig({
   plugins: [react()],
   server: { port: 3001, host: true, proxy: api },
-  // allowedHosts: Cloudflare 터널(https://*.trycloudflare.com)로 들어오는 요청도 받는다.
-  preview: { port: 3001, host: true, proxy: api, allowedHosts: [".trycloudflare.com"] },
+  // allowedHosts: 터널(ngrok 고정 도메인·Cloudflare 퀵터널)로 들어오는 요청도 받는다.
+  preview: { port: 3001, host: true, proxy: api, allowedHosts: [".ngrok-free.app", ".ngrok-free.dev", ".ngrok.app", ".trycloudflare.com"] },
 });
