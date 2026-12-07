@@ -169,27 +169,49 @@ export function listenOnce({ timeoutMs = 7000 } = {}) {
   };
 }
 
-let koVoice;
-function pickVoice() {
-  if (koVoice !== undefined) return koVoice;
+let koVoice = null;
+const isKo = (v) => /^ko([-_]|$)/i.test(v?.lang || "");
+function findKoVoice() {
+  if (koVoice) return koVoice;
   const voices = window.speechSynthesis.getVoices();
-  if (!voices.length) return null; // 아직 목록 로딩 전 — 다음에 다시
-  koVoice = voices.find((v) => v.lang === "ko-KR" && /google/i.test(v.name)) || voices.find((v) => v.lang?.startsWith("ko")) || null;
+  // 안드로이드는 lang 이 "ko-KR"·"ko_KR" 둘 다 있다. 기기 안 목소리(localService)를 먼저
+  koVoice = voices.find((v) => isKo(v) && v.localService) || voices.find(isKo) || null;
   return koVoice;
 }
 
-/** 말하기. 끝나면(또는 못 하면) resolve */
-export function speak(text) {
+/**
+ * 한국어 목소리를 찾는다. 목록이 아직 안 왔으면 voiceschanged 를 최대 1.5초 기다린다.
+ * 안드로이드 크롬은 목소리를 지정하지 않으면(기본 목소리) 소리가 안 나는 기기가 있다.
+ */
+export function loadKoVoice(timeoutMs = 1500) {
+  if (!canSpeak()) return Promise.resolve(null);
+  const hit = findKoVoice();
+  if (hit) return Promise.resolve(hit);
   return new Promise((resolve) => {
-    if (!canSpeak() || !text) return resolve();
+    const synth = window.speechSynthesis;
+    const done = () => {
+      clearTimeout(t);
+      synth.removeEventListener?.("voiceschanged", done);
+      resolve(findKoVoice());
+    };
+    const t = setTimeout(done, timeoutMs);
+    synth.addEventListener?.("voiceschanged", done);
+  });
+}
+
+/** 말하기. 끝나면(또는 못 하면) resolve */
+export async function speak(text) {
+  if (!canSpeak() || !text) return;
+  const voice = await loadKoVoice();
+  return new Promise((resolve) => {
     const u = new SpeechSynthesisUtterance(text);
     u.lang = "ko-KR";
     u.rate = 1.05;
-    const v = pickVoice();
-    if (v) u.voice = v;
+    if (voice) u.voice = voice;
     // 일부 브라우저는 onend 를 빠뜨린다 — 글자 수로 넉넉히 잡은 시간 뒤에는 끝난 것으로 본다
     const guard = setTimeout(resolve, 2500 + text.length * 180);
     window.speechSynthesis.resume(); // 크롬이 멈춤 상태로 둔 경우 풀기
+    window.__apbUtterance = u; // 안드로이드 크롬은 말하는 중 객체가 지워지면 소리가 끊긴다 — 붙잡아 둔다
     u.onend = () => {
       clearTimeout(guard);
       resolve();
@@ -214,6 +236,9 @@ export function primeSpeech() {
   const u = new SpeechSynthesisUtterance(" ");
   u.lang = "ko-KR";
   u.volume = 0;
+  const v = findKoVoice();
+  if (v) u.voice = v;
+  window.__apbUtterance = u;
   synth.speak(u);
   synth.getVoices(); // 목소리 목록 로딩도 미리
 }

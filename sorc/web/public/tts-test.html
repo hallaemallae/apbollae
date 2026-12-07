@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>앞볼래 음성 테스트</title>
+<style>
+  body { font-family: sans-serif; padding: 16px; font-size: 16px; }
+  button { display: block; width: 100%; margin: 10px 0; padding: 16px; font-size: 18px; border-radius: 12px; border: 1px solid #ccc; }
+  pre { white-space: pre-wrap; background: #f3f3f3; padding: 10px; border-radius: 8px; font-size: 13px; }
+</style>
+</head>
+<body>
+<h3>앞볼래 음성 테스트 (개발용)</h3>
+<button id="a">① 바로 말하기 (기본 목소리)</button>
+<button id="b">② 한국어 목소리 지정해서 말하기</button>
+<button id="c">③ 2초 뒤에 말하기 (앱과 같은 상황)</button>
+<pre id="log"></pre>
+<script>
+  const log = (m) => (document.getElementById("log").textContent += m + "\n");
+  const ss = window.speechSynthesis;
+  log("브라우저: " + navigator.userAgent);
+  log("speechSynthesis: " + (!!ss) + " / SpeechRecognition: " + !!(window.SpeechRecognition || window.webkitSpeechRecognition));
+  const listVoices = () => {
+    const v = ss ? ss.getVoices() : [];
+    log("목소리 " + v.length + "개, 한국어: " + v.filter((x) => (x.lang || "").startsWith("ko")).map((x) => x.name + "(" + x.lang + (x.localService ? ",기기" : ",네트워크") + ")").join(", "));
+  };
+  if (ss) { listVoices(); ss.onvoiceschanged = listVoices; }
+  const say = (text, useKo) => {
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "ko-KR";
+    if (useKo) { const v = ss.getVoices().find((x) => (x.lang || "").startsWith("ko")); if (v) u.voice = v; log("목소리: " + (v ? v.name : "없음")); }
+    u.onstart = () => log("시작됨");
+    u.onend = () => log("끝남");
+    u.onerror = (e) => log("오류: " + e.error);
+    window._u = u; // 크롬이 말하는 중에 지우지 않게
+    ss.speak(u);
+    log("speak 호출, speaking=" + ss.speaking + " pending=" + ss.pending + " paused=" + ss.paused);
+  };
+  document.getElementById("a").onclick = () => say("안녕하세요. 앞볼래 음성 테스트예요.", false);
+  document.getElementById("b").onclick = () => say("2킬로미터 앞 공사로 1차로가 막혀 있어요.", true);
+  document.getElementById("c").onclick = () => { log("2초 기다리는 중"); setTimeout(() => say("2초 뒤에 말하는 테스트예요.", true), 2000); };
+</script>
+</body>
+</html>

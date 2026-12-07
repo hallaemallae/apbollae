@@ -16,6 +16,7 @@ import {
   forSpeech,
   grabJpeg,
   listenOnce,
+  loadKoVoice,
   pickCauseTarget,
   preface,
   primeSpeech,
@@ -139,6 +140,11 @@ export default function VoiceAssistant({ getState, bottom, onOpenChange }) {
   const mediaRef = useRef(null);
   const runRef = useRef(0); // 진행 중인 질문 번호 — 닫으면 바꿔서 늦게 온 결과를 버린다
   const listenRef = useRef(null);
+
+  // 한국어 목소리 목록을 미리 불러 둔다(안드로이드 크롬은 목소리를 지정해야 소리가 나는 기기가 있다)
+  useEffect(() => {
+    loadKoVoice(3000);
+  }, []);
 
   const open = phase !== "idle";
   useEffect(() => onOpenChange?.(open && !!cctv), [open, cctv, onOpenChange]);
