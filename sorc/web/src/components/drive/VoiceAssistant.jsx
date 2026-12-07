@@ -17,6 +17,7 @@ import {
   fallbackAnswer,
   forSpeech,
   grabJpeg,
+  jamFlow,
   listenOnce,
   loadKoVoice,
   mainOf,
@@ -267,7 +268,8 @@ export default function VoiceAssistant({ getState, bottom, onOpenChange }) {
       // 4) AI 에 묻기 — 안 되면 데이터 문장
       setPhase("thinking");
       const shotCams = shots.filter((x) => x.where); // 정체 구간 CCTV 로 고른 것만 "사진 n" 으로 설명
-      const data = buildContext({ target, cams: shotCams, jam: s.jam, events: s.events, summary: s.summary, speed: s.speed, destination: s.destination, road: s.road });
+      const flow = jamFlow(s);
+      const data = buildContext({ target, cams: shotCams, jam: s.jam, flow, events: s.events, summary: s.summary, speed: s.speed, destination: s.destination, road: s.road });
       const res = await askAi(
         shotCams.length
           ? {
@@ -278,7 +280,7 @@ export default function VoiceAssistant({ getState, bottom, onOpenChange }) {
           : { image: shots[0]?.b64 || null, question: q, data }
       );
       if (!alive()) return;
-      const text = res?.text ? forSpeech(res.text) : fallbackAnswer(s.summary);
+      const text = res?.text ? forSpeech(res.text) : fallbackAnswer(s.summary, flow);
       setAnswer(text);
 
       // 5) 말하기 — 앞말이 끝난 뒤, 다 말하면 2초 뒤 닫기

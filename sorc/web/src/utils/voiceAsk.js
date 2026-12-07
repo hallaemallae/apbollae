@@ -7,6 +7,7 @@
 import { locate, TRAFFIC_LABEL } from "./routeFilter";
 import { directionFromName, formatDistance } from "./aheadFilter";
 import { EVENT_LABEL } from "../mock/events";
+import { trafficBands } from "./situation";
 
 const ON_ROUTE_KM = 0.25;
 
@@ -79,20 +80,7 @@ export function pickJamCams({ cctvs, traffic, jam, events, direction }, max = 4)
   if (!jam || !traffic?.route) return [];
   const startKm = jam.startKm;
   const endKm = jam.startKm + jam.lengthKm;
-  const all = [];
-  const seen = new Set();
-  (cctvs || []).forEach((c) => {
-    if (!c || seen.has(c.id)) return;
-    seen.add(c.id);
-    const at = locate(traffic.route, c);
-    if (at.offKm > ON_ROUTE_KM) return;
-    const km = at.s - traffic.s0;
-    if (km <= 0 || km < startKm - 0.3 || km > endKm + 1.5) return;
-    const nameDir = directionFromName(c.name);
-    if (direction && nameDir && nameDir !== direction) return;
-    all.push({ cctv: c, km });
-  });
-  all.sort((a, b) => a.km - b.km);
+  const all = onRouteCams(cctvs, traffic, direction).filter((x) => x.km >= startKm - 0.3 && x.km <= endKm + 1.5);
   // 300m 안에 붙어 있는 CCTV 는 거의 같은 장면이라 앞의 것 하나만
   const spaced = all.filter((x, i) => i === 0 || x.km - all[i - 1].km >= 0.3);
 
@@ -129,9 +117,92 @@ export function mainOf(cams, events) {
   return (inJam.length ? inJam : cams)[(inJam.length ? inJam : cams).length - 1];
 }
 
-/** AI 에 함께 보낼 교통 데이터(짧게). cams: 장면을 보낸 CCTV 들(보낸 순서 = 사진 순서) */
-export function buildContext({ target, cams, jam, events, summary, speed, destination, road }) {
+// 막힌 구간을 지날 때 속도를 모르면 쓰는 값(km/h)
+const STATE_SPEED = { slow: 40, delay: 25, jam: 10, blocked: 5 };
+const MILD = { blocked: 0, jam: 1, delay: 2, slow: 3, smooth: 4, unknown: 4 };
+
+/** "[경부선] 서초" → "서초" (지명만) */
+const placeOf = (name = "") => String(name).replace(/^\[[^\]]*\]\s*/, "").replace(/\(.*?\)/g, "").trim();
+
+/** km 근처(±maxKm) 경로 위 CCTV 지명 — 운전자에게 "어디서" 를 말할 때 */
+function placeNear(onRoute, km, maxKm = 1.2) {
+  let best = null;
+  onRoute.forEach((x) => {
+    const d = Math.abs(x.km - km);
+    if (d <= maxKm && (!best || d < best.d)) best = { d, name: placeOf(x.cctv.name) };
+  });
+  return best?.name || null;
+}
+
+/** 경로 위 같은 방향 CCTV 들(가까운 순) [{ cctv, km }] */
+function onRouteCams(cctvs, traffic, direction) {
+  const out = [];
+  const seen = new Set();
+  (cctvs || []).forEach((c) => {
+    if (!c || seen.has(c.id)) return;
+    seen.add(c.id);
+    const at = locate(traffic.route, c);
+    if (at.offKm > ON_ROUTE_KM) return;
+    const km = at.s - traffic.s0;
+    if (km <= 0) return;
+    const nameDir = directionFromName(c.name);
+    if (direction && nameDir && nameDir !== direction) return;
+    out.push({ cctv: c, km });
+  });
+  return out.sort((a, b) => a.km - b.km);
+}
+
+/**
+ * 정체 구간의 흐름 — 앱이 소통 데이터로 계산해서 AI 에 넘긴다(AI 가 시간을 짐작하지 않게).
+ * @returns {{ 구간들, 가장_막힌_곳, 풀리기_시작, 원활해지는_곳, 빠져나가는_분, 늦어지는_분 } | null}
+ */
+export function jamFlow({ traffic, jam, cctvs, direction }) {
+  if (!jam || !traffic?.route) return null;
+  const startKm = jam.startKm;
+  const endKm = jam.startKm + jam.lengthKm;
+  const onRoute = onRouteCams(cctvs, traffic, direction);
+  const r1 = (v) => Math.round(v * 10) / 10;
+  const bands = trafficBands(traffic, endKm + 2).filter((b) => b.toKm > startKm - 0.01 && b.fromKm < endKm + 2 && b.toKm - b.fromKm >= 0.05);
+  const inJam = bands.filter((b) => b.fromKm < endKm - 0.01);
+
+  let passMin = 0;
+  let freeMin = 0;
+  inJam.forEach((b) => {
+    const len = Math.min(b.toKm, endKm) - Math.max(b.fromKm, startKm);
+    if (len <= 0) return;
+    const free = /고속|선$|JC|IC/.test(b.name) ? 90 : /대로|도시고속|순환/.test(b.name) ? 60 : 45;
+    const v = b.speed && b.speed > 0 ? Math.min(b.speed, free) : STATE_SPEED[b.state] || 30;
+    passMin += (len / v) * 60;
+    freeMin += (len / free) * 60;
+  });
+
+  // 가장 막힌 곳 = 가장 느린(심한) 구간, 풀리기 시작 = 그 뒤로 처음 덜 막히는 구간
+  let worstI = 0;
+  inJam.forEach((b, i) => {
+    const w = inJam[worstI];
+    if (MILD[b.state] < MILD[w.state] || (MILD[b.state] === MILD[w.state] && (b.speed ?? 99) < (w.speed ?? 99))) worstI = i;
+  });
+  const worst = inJam[worstI];
+  const easing = inJam.slice(worstI + 1).find((b) => MILD[b.state] > MILD[worst?.state] || (b.speed ?? 0) > (worst?.speed ?? 0) + 5);
+
   return {
+    구간들: bands.slice(0, 8).map((b) => ({
+      구간_km: `${r1(Math.max(b.fromKm, 0))}~${r1(b.toKm)}`,
+      상태: TRAFFIC_LABEL[b.state] || b.state,
+      속도_kmh: b.speed ?? null,
+    })),
+    가장_막힌_곳: worst ? { km: r1((Math.max(worst.fromKm, startKm) + Math.min(worst.toKm, endKm)) / 2), 지명: placeNear(onRoute, (worst.fromKm + worst.toKm) / 2), 상태: TRAFFIC_LABEL[worst.state], 속도_kmh: worst.speed ?? null } : null,
+    풀리기_시작: easing ? { km: r1(easing.fromKm), 지명: placeNear(onRoute, easing.fromKm), 상태: TRAFFIC_LABEL[easing.state] } : null,
+    원활해지는_곳: { km: r1(endKm), 지명: placeNear(onRoute, endKm, 1.5) },
+    빠져나가는_분: Math.max(1, Math.round(passMin)),
+    늦어지는_분: Math.max(0, Math.round(passMin - freeMin)),
+  };
+}
+
+/** AI 에 함께 보낼 교통 데이터(짧게). cams: 장면을 보낸 CCTV 들(보낸 순서 = 사진 순서) */
+export function buildContext({ target, cams, jam, flow, events, summary, speed, destination, road }) {
+  return {
+    정체_흐름: flow || null,
     cctv:
       cams && cams.length
         ? cams.map((x, i) => ({ 사진: i + 1, 이름: x.cctv.name, 지금부터_km: Math.round(x.km * 10) / 10, 정체_구간_위치: x.where }))
@@ -161,10 +232,13 @@ export function buildContext({ target, cams, jam, events, summary, speed, destin
 }
 
 /** AI 없이 데이터만으로 하는 답 */
-export function fallbackAnswer(summary) {
+export function fallbackAnswer(summary, flow = null) {
   if (!summary || summary.tone === "unknown") return "앞쪽 교통 정보를 아직 받지 못했어요. 잠시 뒤에 다시 물어봐 주세요.";
   if (summary.tone === "clear") return "앞 10킬로미터 안에는 막히는 곳이 없어요.";
-  return forSpeech(`${summary.title}이에요. ${summary.sub || ""}`.replace(/이에요\. ?$/, "이에요."));
+  const base = `${summary.title}이에요. ${summary.sub || ""}`.replace(/이에요\. ?$/, "이에요.");
+  if (!flow) return forSpeech(base);
+  const at = flow.원활해지는_곳?.지명 ? `${flow.원활해지는_곳.지명} 지나서` : `${flow.원활해지는_곳.km}km 앞에서`;
+  return forSpeech(`${base} ${at} 풀리고, 지금 속도면 약 ${flow.빠져나가는_분}분이면 빠져나가요.`);
 }
 
 /** 질문 전에 바로 하는 말(AI 를 기다리는 몇 초를 채운다) */
