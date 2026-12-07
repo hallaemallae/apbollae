@@ -1,7 +1,7 @@
 // src/utils/voiceAsk.js — 음성 비서("앞에 왜 막혀?")에 쓰는 순수 함수·브라우저 음성 도우미.
 //  1) 듣기: 브라우저 음성 인식(Web Speech API, ko-KR) — 안드로이드 크롬에서 동작, https 필요
-//  2) 대상 고르기: 경로 앞 첫 정체(또는 돌발) 지점에 가장 가까운 경로 위 CCTV
-//  3) 장면 캡처: 재생 중인 <video> 한 장면 → JPEG base64(AI 에 보냄)
+//  2) 대상 고르기: 정체 시작부터 끝난 직후까지 경로 위 CCTV 여러 대(pickJamCams), 정체가 없으면 앞 CCTV 한 대
+//  3) 장면 캡처: 재생 중인 <video> 들에서 한 장면씩 → JPEG base64(AI 에 함께 보냄)
 //  4) 말하기: 브라우저 음성 합성(ko-KR)
 //  AI 가 안 될 때(키 없음·한도·오류)는 데이터만으로 만든 문장(fallbackAnswer)으로 답한다.
 import { locate, TRAFFIC_LABEL } from "./routeFilter";
@@ -69,14 +69,80 @@ export function pickCauseTarget({ cctvs, traffic, jam, events, direction, ahead 
   return { cctv: null, km: targetKm, why };
 }
 
-/** AI 에 함께 보낼 교통 데이터(짧게) */
-export function buildContext({ target, jam, events, summary, speed, destination, road }) {
+/**
+ * 정체 구간 전체를 훑어볼 CCTV 들 — 막힘이 시작되는 곳부터 끝난 직후까지, 경로 위 같은 방향 CCTV 를 거리순으로.
+ * 원인(사고·공사·차로 줄어듦·합류)은 막힘이 풀리는 앞머리에 있는 경우가 많아서 끝 쪽(끝 + 1.5km)까지 본다.
+ * max 대보다 많으면 시작·끝은 꼭 넣고 가운데는 고르게, 돌발 지점에 가장 가까운 CCTV 도 꼭 넣는다.
+ * @returns {Array<{ cctv, km, where: "시작"|"중간"|"끝"|"정체 지난 뒤" }>}  정체가 없거나 CCTV 가 없으면 []
+ */
+export function pickJamCams({ cctvs, traffic, jam, events, direction }, max = 4) {
+  if (!jam || !traffic?.route) return [];
+  const startKm = jam.startKm;
+  const endKm = jam.startKm + jam.lengthKm;
+  const all = [];
+  const seen = new Set();
+  (cctvs || []).forEach((c) => {
+    if (!c || seen.has(c.id)) return;
+    seen.add(c.id);
+    const at = locate(traffic.route, c);
+    if (at.offKm > ON_ROUTE_KM) return;
+    const km = at.s - traffic.s0;
+    if (km <= 0 || km < startKm - 0.3 || km > endKm + 1.5) return;
+    const nameDir = directionFromName(c.name);
+    if (direction && nameDir && nameDir !== direction) return;
+    all.push({ cctv: c, km });
+  });
+  all.sort((a, b) => a.km - b.km);
+  // 300m 안에 붙어 있는 CCTV 는 거의 같은 장면이라 앞의 것 하나만
+  const spaced = all.filter((x, i) => i === 0 || x.km - all[i - 1].km >= 0.3);
+
+  let picked = spaced;
+  if (spaced.length > max) {
+    const keep = new Set([0, spaced.length - 1]);
+    const ev = (events || []).find((e) => e.km >= startKm - 0.3 && e.km <= endKm + 0.5);
+    if (ev) {
+      let bi = 0;
+      spaced.forEach((x, i) => {
+        if (Math.abs(x.km - ev.km) < Math.abs(spaced[bi].km - ev.km)) bi = i;
+      });
+      keep.add(bi);
+    }
+    for (let k = 1; keep.size < max && k < max; k += 1) keep.add(Math.round((k * (spaced.length - 1)) / (max - 1)));
+    for (let i = 0; keep.size < max && i < spaced.length; i += 1) keep.add(i);
+    picked = [...keep].sort((a, b) => a - b).slice(0, max).map((i) => spaced[i]);
+  }
+  return picked.map((x) => ({
+    ...x,
+    where: x.km > endKm + 0.2 ? "정체 지난 뒤" : x.km < startKm + Math.min(0.6, jam.lengthKm / 3) ? "시작" : x.km > endKm - Math.min(0.6, jam.lengthKm / 3) ? "끝" : "중간",
+  }));
+}
+
+/** 정체 구간 CCTV 들 중 화면에 띄울 한 대 — 돌발 근처, 없으면 정체 끝(원인이 보일 가능성이 큰 곳) */
+export function mainOf(cams, events) {
+  if (!cams.length) return null;
+  const ev = events?.[0];
+  if (ev) {
+    const near = cams.reduce((b, x) => (Math.abs(x.km - ev.km) < Math.abs(b.km - ev.km) ? x : b));
+    if (Math.abs(near.km - ev.km) <= 1.5) return near;
+  }
+  const inJam = cams.filter((x) => x.where !== "정체 지난 뒤");
+  return (inJam.length ? inJam : cams)[(inJam.length ? inJam : cams).length - 1];
+}
+
+/** AI 에 함께 보낼 교통 데이터(짧게). cams: 장면을 보낸 CCTV 들(보낸 순서 = 사진 순서) */
+export function buildContext({ target, cams, jam, events, summary, speed, destination, road }) {
   return {
-    cctv: target?.cctv ? { 이름: target.cctv.name, 지금부터_km: target.km != null ? Math.round(target.km * 10) / 10 : null } : null,
+    cctv:
+      cams && cams.length
+        ? cams.map((x, i) => ({ 사진: i + 1, 이름: x.cctv.name, 지금부터_km: Math.round(x.km * 10) / 10, 정체_구간_위치: x.where }))
+        : target?.cctv
+          ? { 이름: target.cctv.name, 지금부터_km: target.km != null ? Math.round(target.km * 10) / 10 : null }
+          : null,
     정체: jam
       ? {
           시작_km: Math.round(jam.startKm * 10) / 10,
           길이_km: Math.round(jam.lengthKm * 10) / 10,
+          끝_km: Math.round((jam.startKm + jam.lengthKm) * 10) / 10,
           상태: TRAFFIC_LABEL[jam.state] || jam.state,
           평균속도_kmh: jam.speed ?? null,
         }
@@ -102,7 +168,8 @@ export function fallbackAnswer(summary) {
 }
 
 /** 질문 전에 바로 하는 말(AI 를 기다리는 몇 초를 채운다) */
-export function preface(target) {
+export function preface(target, cams = []) {
+  if (cams.length > 1) return forSpeech(`네, ${dist(cams[0].km)} 앞부터 정체 구간 CCTV ${cams.length}곳을 확인해 볼게요.`);
   if (!target?.cctv) return "네, 앞 상황을 확인해 볼게요.";
   const where = target.km != null ? `${dist(target.km)} 앞` : "앞";
   return forSpeech(target.why === "ahead" ? `네, ${where} CCTV를 확인해 볼게요.` : `네, ${where} 정체 구간 CCTV를 확인해 볼게요.`);
@@ -300,17 +367,22 @@ export function stopSpeaking() {
 
 // ── 장면 캡처 ──
 
-/** container 안 <video>(또는 목업 <canvas>)에 화면이 나올 때까지 기다린다(최대 timeoutMs). 반환: 요소 또는 null */
-export async function waitForFrame(container, timeoutMs = 7000) {
+/**
+ * container 안 <video>(또는 목업 <canvas>)에 화면이 나올 때까지 기다린다(최대 timeoutMs). 반환: 요소 또는 null
+ * container 는 요소 또는 요소를 돌려주는 함수(아직 화면에 안 붙었을 수 있을 때). failed() 가 true 면 바로 null.
+ */
+export async function waitForFrame(container, timeoutMs = 7000, failed = () => false) {
   const t0 = Date.now();
+  const box = () => (typeof container === "function" ? container() : container);
   while (Date.now() - t0 < timeoutMs) {
-    const v = container?.querySelector("video");
+    if (failed()) return null;
+    const v = box()?.querySelector("video");
     if (v && v.readyState >= 2 && v.videoWidth > 0) {
       // 첫 프레임 직후는 회색일 때가 있어 조금 더 기다린다
       await new Promise((r) => setTimeout(r, 700));
       return v;
     }
-    const c = container?.querySelector("canvas");
+    const c = box()?.querySelector("canvas");
     if (c && !v) return c;
     await new Promise((r) => setTimeout(r, 200));
   }
@@ -329,13 +401,16 @@ export function grabJpeg(media, width = 768) {
   return { b64: url.slice(url.indexOf(",") + 1), url };
 }
 
-/** 서버(AI)에 묻기. 실패하면 null */
-export async function askAi({ image, question, data }, timeoutMs = 15000) {
+/**
+ * 서버(AI)에 묻기. 실패하면 null
+ * images: 정체 구간 CCTV 장면들 [{ b64, label }] (가까운 순서) — 한 장이면 image 로 보내도 된다
+ */
+export async function askAi({ image, images, question, data }, timeoutMs = 20000) {
   try {
     const res = await fetch("/api/ai/explain", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ image, context: { question, data } }),
+      body: JSON.stringify({ image, images, context: { question, data } }),
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) {

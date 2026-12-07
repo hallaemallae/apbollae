@@ -1,6 +1,8 @@
 // src/components/drive/VoiceAssistant.jsx — 음성 비서 "앞에 왜 막혀?"
-// 마이크 버튼 → 질문 듣기 → 경로 앞 정체(돌발) 지점 CCTV 를 골라 띄우고 한 장면 캡처
-//  → AI(Claude)가 장면 + 교통 데이터로 "얼마나 앞에서 왜 막히는지" 한두 문장 → 음성으로 읽어 줌.
+// 마이크 버튼 → 질문 듣기 → 정체 시작부터 끝난 직후까지 경로 위 CCTV(최대 4대)를 동시에 띄워 한 장면씩 캡처
+//  (화면에는 돌발 근처·정체 끝 CCTV 한 대만 크게, 나머지는 안 보이게 재생)
+//  → AI(Claude)가 장면들 + 교통 데이터로 "얼마나 앞에서 왜 막히는지" 한두 문장 → 음성으로 읽어 줌.
+// 정체가 없으면 예전처럼 앞 CCTV 한 대만 본다.
 // 말하는 동안만 지도 위에 CCTV 를 띄우고, 다 말하면 저절로 닫힌다(운전자가 화면을 오래 보지 않게).
 // AI 가 안 되면(키 없음·한도·오류) 데이터로 만든 문장으로 답한다.
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -17,7 +19,9 @@ import {
   grabJpeg,
   listenOnce,
   loadKoVoice,
+  mainOf,
   pickCauseTarget,
+  pickJamCams,
   preface,
   primeSpeech,
   speak,
@@ -119,6 +123,49 @@ const Caption = styled.div`
   }
 `;
 
+// 함께 캡처할 CCTV 들 — 화면 밖(보이지 않게)에서 재생. display:none 이면 영상이 안 풀리는 브라우저가 있어 작게 투명하게 둔다
+const Hidden = styled.div`
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  > div {
+    width: 320px;
+    aspect-ratio: 16 / 9;
+  }
+`;
+
+const Thumbs = styled.div`
+  display: flex;
+  gap: 6px;
+  margin: 2px 0 8px;
+  figure {
+    margin: 0;
+    flex: 1;
+    min-width: 0;
+  }
+  img {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+    border-radius: 6px;
+    display: block;
+  }
+  figcaption {
+    font-size: 11px;
+    color: #9aa3b2;
+    text-align: center;
+    margin-top: 2px;
+    white-space: nowrap;
+  }
+`;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 const PHASE_LABEL = {
   listening: { text: "듣고 있어요", c: "#D7101C" },
   looking: { text: "CCTV 확인 중", c: "#F2B705" },
@@ -137,7 +184,12 @@ export default function VoiceAssistant({ getState, bottom, onOpenChange }) {
   const [question, setQuestion] = useState("");
   const [cctv, setCctv] = useState(null);
   const [answer, setAnswer] = useState("");
+  const [extra, setExtra] = useState([]); // 함께 캡처할(안 보이는) CCTV 들 [{ cctv, km, where }]
+  const [thumbs, setThumbs] = useState([]); // 캡처한 장면 [{ url, label }] — 여러 곳을 봤을 때 작게 보여 줌
+  const [many, setMany] = useState(0); // 확인하는 정체 구간 CCTV 수
   const mediaRef = useRef(null);
+  const extraRefs = useRef(new Map());
+  const failedRef = useRef(new Set()); // 영상이 안 나온 CCTV id
   const runRef = useRef(0); // 진행 중인 질문 번호 — 닫으면 바꿔서 늦게 온 결과를 버린다
   const listenRef = useRef(null);
 
@@ -157,6 +209,9 @@ export default function VoiceAssistant({ getState, bottom, onOpenChange }) {
     setCctv(null);
     setAnswer("");
     setQuestion("");
+    setExtra([]);
+    setThumbs([]);
+    setMany(0);
   }, []);
   useEffect(() => () => close(), [close]);
 
@@ -166,35 +221,62 @@ export default function VoiceAssistant({ getState, bottom, onOpenChange }) {
       const alive = () => runRef.current === id;
       const s = getState();
       const target = pickCauseTarget(s);
+      const cams = pickJamCams(s); // 정체가 없으면 []
       setQuestion(q || "앞에 왜 막혀?");
+      failedRef.current = new Set();
 
       // 1) 바로 대답부터(기다리는 몇 초를 채운다)
       setPhase("looking");
-      const said = speak(preface(target));
+      const said = speak(preface(target, cams));
 
       // 2) CCTV 띄우기(영상 주소가 없는 전국 목록 CCTV 는 받아 온다)
-      let cam = target.cctv;
-      if (cam && !cam.url && s.data === "live") cam = await fetchCctv(cam.id, { data: s.data }).catch(() => null);
-      if (!alive()) return;
-      setCctv(cam || null);
-
-      // 3) 한 장면 캡처
-      let image = null;
-      if (cam) {
-        await new Promise((r) => setTimeout(r, 50)); // 플레이어가 붙을 때까지
-        const media = await waitForFrame(mediaRef.current, 7000);
-        if (!alive()) return;
-        try {
-          if (media) image = grabJpeg(media).b64;
-        } catch (e) {
-          console.warn("[voice] 장면 캡처 실패:", e.message);
-        }
+      const resolve = async (c) => (c && !c.url && s.data === "live" ? fetchCctv(c.id, { data: s.data }).catch(() => null) : c);
+      let list = (await Promise.all(cams.map(async (x) => ({ ...x, cctv: await resolve(x.cctv) })))).filter((x) => x.cctv);
+      let main = mainOf(list, s.events);
+      if (!main) {
+        const c = await resolve(target.cctv);
+        main = c ? { cctv: c, km: target.km, where: null } : null;
+        list = main ? [main] : [];
       }
+      if (!alive()) return;
+      const multi = list.length > 1;
+      setMany(multi ? list.length : 0);
+      setCctv(main?.cctv || null);
+      setExtra(list.filter((x) => x !== main));
+
+      // 3) 장면 캡처 — 모든 CCTV 를 동시에 기다린다(대당 최대 7초)
+      await sleep(50); // 플레이어가 붙을 때까지
+      const shots = (
+        await Promise.all(
+          list.map(async (x) => {
+            const box = () => (x === main ? mediaRef.current : extraRefs.current.get(x.cctv.id));
+            const media = await waitForFrame(box, 7000, () => failedRef.current.has(x.cctv.id));
+            try {
+              return media ? { ...x, ...grabJpeg(media, multi ? 640 : 768) } : null;
+            } catch (e) {
+              console.warn("[voice] 장면 캡처 실패:", x.cctv.name, e.message);
+              return null;
+            }
+          })
+        )
+      ).filter(Boolean);
+      if (!alive()) return;
+      setExtra([]); // 안 보이는 영상은 바로 끈다
+      if (shots.length > 1) setThumbs(shots.map((x) => ({ key: x.cctv.id, url: x.url, label: `${Math.round(x.km * 10) / 10}km · ${x.where}` })));
 
       // 4) AI 에 묻기 — 안 되면 데이터 문장
       setPhase("thinking");
-      const data = buildContext({ target, jam: s.jam, events: s.events, summary: s.summary, speed: s.speed, destination: s.destination, road: s.road });
-      const res = await askAi({ image, question: q, data });
+      const shotCams = shots.filter((x) => x.where); // 정체 구간 CCTV 로 고른 것만 "사진 n" 으로 설명
+      const data = buildContext({ target, cams: shotCams, jam: s.jam, events: s.events, summary: s.summary, speed: s.speed, destination: s.destination, road: s.road });
+      const res = await askAi(
+        shotCams.length
+          ? {
+              images: shotCams.map((x, i) => ({ b64: x.b64, label: `사진 ${i + 1}: ${x.cctv.name}, 지금부터 ${Math.round(x.km * 10) / 10}km, 정체 ${x.where}` })),
+              question: q,
+              data,
+            }
+          : { image: shots[0]?.b64 || null, question: q, data }
+      );
       if (!alive()) return;
       const text = res?.text ? forSpeech(res.text) : fallbackAnswer(s.summary);
       setAnswer(text);
@@ -242,7 +324,13 @@ export default function VoiceAssistant({ getState, bottom, onOpenChange }) {
         <Panel role="dialog" aria-label="음성 비서" aria-live="polite">
           {cctv ? (
             <Media ref={mediaRef}>
-              <CctvPlayer cctv={cctv} onError={() => setCctv(null)} />
+              <CctvPlayer
+                cctv={cctv}
+                onError={() => {
+                  failedRef.current.add(cctv.id);
+                  setCctv(null);
+                }}
+              />
               <Badge $c={label.c}>
                 <i />
                 {label.text}
@@ -255,8 +343,18 @@ export default function VoiceAssistant({ getState, bottom, onOpenChange }) {
           <Caption>
             <small>
               {question ? `“${question}”` : phase === "listening" ? "“앞에 왜 막혀?”처럼 물어보세요" : ""}
-              {cctv ? ` · ${cctv.name}` : ""}
+              {many ? ` · 정체 구간 CCTV ${many}곳` : cctv ? ` · ${cctv.name}` : ""}
             </small>
+            {thumbs.length ? (
+              <Thumbs>
+                {thumbs.map((t) => (
+                  <figure key={t.key}>
+                    <img src={t.url} alt="" />
+                    <figcaption>{t.label}</figcaption>
+                  </figure>
+                ))}
+              </Thumbs>
+            ) : null}
             <p>{answer || (phase === "listening" ? "듣고 있어요…" : "앞 상황을 확인하고 있어요…")}</p>
           </Caption>
           {!cctv ? (
@@ -264,6 +362,16 @@ export default function VoiceAssistant({ getState, bottom, onOpenChange }) {
               <FiX size={20} />
             </Close>
           ) : null}
+          <Hidden aria-hidden="true">
+            {extra.map((x) => (
+              <div
+                key={x.cctv.id}
+                ref={(el) => (el ? extraRefs.current.set(x.cctv.id, el) : extraRefs.current.delete(x.cctv.id))}
+              >
+                <CctvPlayer cctv={x.cctv} onError={() => failedRef.current.add(x.cctv.id)} />
+              </div>
+            ))}
+          </Hidden>
         </Panel>
       ) : null}
     </>
