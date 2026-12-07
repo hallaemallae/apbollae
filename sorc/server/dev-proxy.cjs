@@ -10,6 +10,7 @@
 //           ↑ 세 주소 모두 UTIC_API_KEY 가 있으면 경찰청 UTIC 도시 CCTV 를 섞는다(source: "utic", 하루 1회 받아 server/.utic-cctvs.json 에 저장)
 //         http://localhost:8787/api/utic/stream?id=L010325   UTIC 영상 — 재생할 때 스트림 번호를 한 대만 조회해 HLS 주소로 302(server/.utic-streams.json 에 저장)
 //         http://localhost:8787/api/links?tile=<ty>_<tx>   표준노드링크 타일(맵매칭용, ITS 호출 없음)
+//         POST http://localhost:8787/api/ai/explain   음성 비서 — { image(JPEG base64), context } → { text } (ANTHROPIC_API_KEY 필요)
 //           타일은 server/nodelink/build-tiles.py 로 data/nodelink/tiles 에 만들어 둔다
 //
 // - ITS_API_KEY(필수)는 server/.env 에서만 읽는다(커밋 안 됨). KAKAO_REST_KEY 도 server/.env 에 둔다
@@ -23,6 +24,7 @@ const zlib = require("node:zlib");
 const { inKorea, inBox, cellOf, createLoaders, createAround } = require("./functions/itsCore");
 const { createUticList, createUticStreams } = require("./functions/uticCore");
 const { searchPlaces, getRoute } = require("./functions/kakaoCore");
+const ai = require("./aiExplain.cjs");
 
 const PORT = Number(process.env.PROXY_PORT || 8787);
 const LIMIT = Number(process.env.ITS_MONTHLY_LIMIT || 900);
@@ -82,6 +84,19 @@ http
       res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" });
       res.end(JSON.stringify(body));
     };
+
+    // 음성 비서 — 정체 구간 CCTV 장면 + 교통 데이터 → Claude 가 "왜 막히는지" 한두 문장(aiExplain.cjs)
+    if (req.method === "POST" && /\/ai\/explain\/?$/.test(url.pathname)) {
+      try {
+        const body = await ai.readJson(req);
+        return send(200, await ai.explain(body));
+      } catch (err) {
+        const code = err instanceof ai.Anthropic.APIError ? `api_${err.status}` : err.message;
+        console.error("[ai]", code, err instanceof ai.Anthropic.APIError ? err.message : "");
+        const status = code === "NO_AI_KEY" ? 503 : code === "AI_LIMIT" ? 429 : code === "BAD_JSON" || code === "TOO_LARGE" ? 400 : 502;
+        return send(status, { error: code });
+      }
+    }
 
     if (req.method !== "GET") return send(404, { error: "not_found" });
 
@@ -181,6 +196,7 @@ http
     console.log(`앞볼래 로컬 프록시: http://localhost:${PORT}/api/its/around  (이번 달 ITS 호출 ${used}/${LIMIT})`);
     console.log(`  표준노드링크 타일: ${fs.existsSync(TILE_DIR) ? "있음" : "없음 — python server/nodelink/build-tiles.py"}`);
     console.log(`  목적지·경로(카카오): ${process.env.KAKAO_REST_KEY ? "켜짐" : "꺼짐 — server/.env 에 KAKAO_REST_KEY 없음"}`);
+    console.log(`  음성 비서 AI(Claude): ${ai.enabled() ? "켜짐" : "꺼짐 — server/.env 에 ANTHROPIC_API_KEY 없음(데이터 문장으로만 답함)"}`);
     if (!utic) return console.log("  UTIC 도시 CCTV: 꺼짐 — server/.env 에 UTIC_API_KEY 없음");
     const st = utic.status();
     console.log(

@@ -13,7 +13,6 @@ import OfflineBanner from "./components/common/OfflineBanner";
 import Toast from "./components/common/Toast";
 import ScenarioPanel from "./components/dev/ScenarioPanel";
 import SplashPage from "./pages/SplashPage";
-import PassengerPage from "./pages/PassengerPage";
 import PermissionPage from "./pages/PermissionPage";
 import InfoPage from "./pages/InfoPage";
 import TabLayout from "./components/common/TabLayout";
@@ -112,8 +111,9 @@ function ThemedApp() {
               <Route
                 path="/confirm"
                 element={
+                  // 동승자 확인 화면은 뺐다(2026-12-07) — 로그인 뒤 바로 위치 권한으로
                   <RequireEntry>
-                    <PassengerPage />
+                    <Navigate to="/permission" replace />
                   </RequireEntry>
                 }
               />

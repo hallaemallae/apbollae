@@ -1,0 +1,257 @@
+// src/utils/voiceAsk.js — 음성 비서("앞에 왜 막혀?")에 쓰는 순수 함수·브라우저 음성 도우미.
+//  1) 듣기: 브라우저 음성 인식(Web Speech API, ko-KR) — 안드로이드 크롬에서 동작, https 필요
+//  2) 대상 고르기: 경로 앞 첫 정체(또는 돌발) 지점에 가장 가까운 경로 위 CCTV
+//  3) 장면 캡처: 재생 중인 <video> 한 장면 → JPEG base64(AI 에 보냄)
+//  4) 말하기: 브라우저 음성 합성(ko-KR)
+//  AI 가 안 될 때(키 없음·한도·오류)는 데이터만으로 만든 문장(fallbackAnswer)으로 답한다.
+import { locate, TRAFFIC_LABEL } from "./routeFilter";
+import { directionFromName, formatDistance } from "./aheadFilter";
+import { EVENT_LABEL } from "../mock/events";
+
+const ON_ROUTE_KM = 0.25;
+
+const dist = (km) => {
+  const d = formatDistance(Math.max(0, km));
+  return `${d.value}${d.unit}`;
+};
+
+/** 듣고 읽기 좋게: 2.3km → 2.3킬로미터, 500m → 500미터, 가운뎃점·대시 → 쉼표 */
+export function forSpeech(text = "") {
+  return String(text)
+    .replace(/(\d)\s*km\/h/g, "$1킬로미터")
+    .replace(/(\d)\s*km/g, "$1킬로미터")
+    .replace(/(\d)\s*m\b/g, "$1미터")
+    .replace(/\s*[·—–]\s*/g, ", ")
+    .trim();
+}
+
+/**
+ * "왜 막히는지" 볼 지점과 CCTV.
+ * @returns {{ cctv, km, why: "event"|"jam"|"ahead"|null }}
+ *   km: 지금부터 그 CCTV 까지 경로 거리(모르면 직선거리)
+ */
+export function pickCauseTarget({ cctvs, traffic, jam, events, direction, ahead = [] }) {
+  const ev = events?.[0] || null;
+  let targetKm = null;
+  let why = null;
+  if (ev && jam && ev.km >= jam.startKm - 0.3 && ev.km <= jam.startKm + jam.lengthKm + 0.5) {
+    targetKm = ev.km;
+    why = "event";
+  } else if (jam) {
+    // 막힘이 시작되는 곳에서 조금 들어간 지점 — 원인이 보일 가능성이 큰 곳
+    targetKm = jam.startKm + Math.min(0.5, jam.lengthKm / 2);
+    why = "jam";
+  } else if (ev) {
+    targetKm = ev.km;
+    why = "event";
+  }
+
+  if (targetKm != null && traffic?.route) {
+    let best = null;
+    const seen = new Set();
+    cctvs.forEach((c) => {
+      if (!c || seen.has(c.id)) return;
+      seen.add(c.id);
+      const at = locate(traffic.route, c);
+      if (at.offKm > ON_ROUTE_KM) return;
+      const km = at.s - traffic.s0;
+      if (km <= 0 || km < targetKm - 1 || km > targetKm + 1.5) return;
+      const nameDir = directionFromName(c.name);
+      if (direction && nameDir && nameDir !== direction) return; // 반대 방향 CCTV
+      const score = Math.abs(km - targetKm);
+      if (!best || score < best.score) best = { cctv: c, km, score };
+    });
+    if (best) return { cctv: best.cctv, km: best.km, why };
+  }
+  // 정체 근처 CCTV 가 없으면 바로 앞 CCTV 라도
+  const first = ahead[0];
+  if (first) return { cctv: first, km: first.liveKm ?? first.km ?? null, why: why ? why : "ahead" };
+  return { cctv: null, km: targetKm, why };
+}
+
+/** AI 에 함께 보낼 교통 데이터(짧게) */
+export function buildContext({ target, jam, events, summary, speed, destination, road }) {
+  return {
+    cctv: target?.cctv ? { 이름: target.cctv.name, 지금부터_km: target.km != null ? Math.round(target.km * 10) / 10 : null } : null,
+    정체: jam
+      ? {
+          시작_km: Math.round(jam.startKm * 10) / 10,
+          길이_km: Math.round(jam.lengthKm * 10) / 10,
+          상태: TRAFFIC_LABEL[jam.state] || jam.state,
+          평균속도_kmh: jam.speed ?? null,
+        }
+      : "앞 10km 안에 막힘 없음",
+    돌발: (events || []).slice(0, 3).map((e) => ({
+      종류: e.label || EVENT_LABEL[e.type] || e.type,
+      거리_km: Math.round(e.km * 10) / 10,
+      차로: e.lanes || null,
+      내용: e.message ? String(e.message).slice(0, 120) : null,
+    })),
+    앱_요약: summary ? `${summary.title}${summary.sub ? ` / ${summary.sub}` : ""}` : null,
+    내_속도_kmh: speed != null ? Math.round(speed) : null,
+    도로: road || null,
+    목적지: destination || null,
+  };
+}
+
+/** AI 없이 데이터만으로 하는 답 */
+export function fallbackAnswer(summary) {
+  if (!summary || summary.tone === "unknown") return "앞쪽 교통 정보를 아직 받지 못했어요. 잠시 뒤에 다시 물어봐 주세요.";
+  if (summary.tone === "clear") return "앞 10킬로미터 안에는 막히는 곳이 없어요.";
+  return forSpeech(`${summary.title}이에요. ${summary.sub || ""}`.replace(/이에요\. ?$/, "이에요."));
+}
+
+/** 질문 전에 바로 하는 말(AI 를 기다리는 몇 초를 채운다) */
+export function preface(target) {
+  if (!target?.cctv) return "네, 앞 상황을 확인해 볼게요.";
+  const where = target.km != null ? `${dist(target.km)} 앞` : "앞";
+  return forSpeech(target.why === "ahead" ? `네, ${where} CCTV를 확인해 볼게요.` : `네, ${where} 정체 구간 CCTV를 확인해 볼게요.`);
+}
+
+// ── 브라우저 음성 ──
+
+export const canListen = () => typeof window !== "undefined" && !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+export const canSpeak = () => typeof window !== "undefined" && "speechSynthesis" in window;
+
+/**
+ * 한 번 듣는다. 반환: { promise: Promise<string>, stop() }  — 못 알아들으면 "" 로 끝난다.
+ */
+export function listenOnce({ timeoutMs = 7000 } = {}) {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const rec = new SR();
+  rec.lang = "ko-KR";
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+  rec.continuous = false;
+  let finish;
+  const promise = new Promise((resolve) => {
+    let text = "";
+    let done = false;
+    finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(text);
+    };
+    const timer = setTimeout(() => {
+      try {
+        rec.stop();
+      } catch {
+        /* 이미 멈춤 */
+      }
+      finish();
+    }, timeoutMs);
+    rec.onresult = (e) => {
+      text = Array.from(e.results).map((r) => r[0].transcript).join(" ").trim();
+    };
+    rec.onerror = (e) => {
+      console.warn("[voice] 인식 오류:", e.error);
+      finish();
+    };
+    rec.onend = finish;
+  });
+  try {
+    rec.start();
+  } catch (e) {
+    console.warn("[voice] 인식 시작 실패:", e);
+    finish();
+  }
+  return {
+    promise,
+    stop: () => {
+      try {
+        rec.abort();
+      } catch {
+        /* 무시 */
+      }
+      finish();
+    },
+  };
+}
+
+let koVoice;
+function pickVoice() {
+  if (koVoice !== undefined) return koVoice;
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices.length) return null; // 아직 목록 로딩 전 — 다음에 다시
+  koVoice = voices.find((v) => v.lang === "ko-KR" && /google/i.test(v.name)) || voices.find((v) => v.lang?.startsWith("ko")) || null;
+  return koVoice;
+}
+
+/** 말하기. 끝나면(또는 못 하면) resolve */
+export function speak(text) {
+  return new Promise((resolve) => {
+    if (!canSpeak() || !text) return resolve();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "ko-KR";
+    u.rate = 1.05;
+    const v = pickVoice();
+    if (v) u.voice = v;
+    // 일부 브라우저는 onend 를 빠뜨린다 — 글자 수로 넉넉히 잡은 시간 뒤에는 끝난 것으로 본다
+    const guard = setTimeout(resolve, 2500 + text.length * 180);
+    u.onend = () => {
+      clearTimeout(guard);
+      resolve();
+    };
+    u.onerror = () => {
+      clearTimeout(guard);
+      resolve();
+    };
+    window.speechSynthesis.speak(u);
+  });
+}
+
+export function stopSpeaking() {
+  if (canSpeak()) window.speechSynthesis.cancel();
+}
+
+// ── 장면 캡처 ──
+
+/** container 안 <video>(또는 목업 <canvas>)에 화면이 나올 때까지 기다린다(최대 timeoutMs). 반환: 요소 또는 null */
+export async function waitForFrame(container, timeoutMs = 7000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    const v = container?.querySelector("video");
+    if (v && v.readyState >= 2 && v.videoWidth > 0) {
+      // 첫 프레임 직후는 회색일 때가 있어 조금 더 기다린다
+      await new Promise((r) => setTimeout(r, 700));
+      return v;
+    }
+    const c = container?.querySelector("canvas");
+    if (c && !v) return c;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return null;
+}
+
+/** 지금 장면 → { b64(JPEG, 머리 없음), url(dataURL, 화면 표시용) } */
+export function grabJpeg(media, width = 768) {
+  const w0 = media.videoWidth || media.width || 640;
+  const h0 = media.videoHeight || media.height || 360;
+  const c = document.createElement("canvas");
+  c.width = width;
+  c.height = Math.round((width * h0) / w0);
+  c.getContext("2d").drawImage(media, 0, 0, c.width, c.height);
+  const url = c.toDataURL("image/jpeg", 0.8); // 교차 출처로 막히면 여기서 오류
+  return { b64: url.slice(url.indexOf(",") + 1), url };
+}
+
+/** 서버(AI)에 묻기. 실패하면 null */
+export async function askAi({ image, question, data }, timeoutMs = 15000) {
+  try {
+    const res = await fetch("/api/ai/explain", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ image, context: { question, data } }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) {
+      console.warn("[voice] AI 응답 없음:", res.status, (await res.json().catch(() => ({}))).error);
+      return null;
+    }
+    return await res.json();
+  } catch (e) {
+    console.warn("[voice] AI 호출 실패:", e.message);
+    return null;
+  }
+}

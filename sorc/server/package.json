@@ -1,0 +1,8 @@
+{
+  "name": "apbollae-server",
+  "private": true,
+  "description": "앞볼래 로컬 프록시(dev-proxy.cjs) 의존성 — AI 설명(Claude API)",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0"
+  }
+}

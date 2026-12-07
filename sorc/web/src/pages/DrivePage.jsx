@@ -16,6 +16,7 @@ import useRoadMatch from "../hooks/useRoadMatch";
 import DestinationSheet from "../components/drive/DestinationSheet";
 import RecordSheet from "../components/drive/RecordSheet";
 import DriverView from "../components/drive/DriverView";
+import VoiceAssistant from "../components/drive/VoiceAssistant";
 import useProbeRoute from "../hooks/useProbeRoute";
 import useTripRecorder from "../hooks/useTripRecorder";
 import useWeather from "../hooks/useWeather";
@@ -548,6 +549,7 @@ export default function DrivePage({ visible = true }) {
   const traffic = useMemo(() => (nav.route ? { route: nav.route, s0: nav.s0 } : probe), [nav.route, nav.s0, probe]);
   const direction = travelDirection(loc.heading, road);
   const [driverView, setDriverView] = useState(false); // ③ 운전자에게 보여 주기
+  const [voiceOpen, setVoiceOpen] = useState(false); // 음성 비서가 CCTV 를 띄운 동안은 본 화면 영상을 내린다(영상은 한 번에 하나)
   // 경로 주행 시뮬레이션 — 경로를 받으면 그 선을 따라 달린다
   useEffect(() => {
     if (scenario.source === "trip" && nav.route) {
@@ -874,6 +876,23 @@ export default function DrivePage({ visible = true }) {
     reportFlow(step, ex);
   }, [reportFlow, loc.headingSource, empty, items, failedIds, ahead.stale, ahead.error, ahead.loading, noHeading, pickedByUser, hasEvents, justRefreshed]);
 
+  // 음성 비서 — 마이크를 누른 순간의 주행 상황
+  const voiceStateRef = useRef(null);
+  voiceStateRef.current = {
+    cctvs: [...items, ...ahead.all, ...(routeNation || nation || [])],
+    ahead: items,
+    traffic,
+    jam: jamInfo,
+    events: evAhead,
+    direction,
+    summary,
+    speed: loc.signalLost ? null : loc.fix?.speed ?? null,
+    destination: nav.destination?.name || null,
+    road: (nav.route ? nav.road?.name : road?.name) || null,
+    data: scenario.data,
+  };
+  const getVoiceState = useCallback(() => voiceStateRef.current, []);
+
   const staleSec = ahead.stale ? Math.round((Date.now() - (ahead.refreshedAt || Date.now())) / 1000) : 0;
 
   // ── 안내 카드 문구 ──
@@ -972,7 +991,7 @@ export default function DrivePage({ visible = true }) {
             onClick={(e) => !full && !e.target.closest("button") && setFullTap(true)}
           >
             <CctvPlayer
-              cctv={visible ? active : null}
+              cctv={visible && !voiceOpen ? active : null}
               full={full}
               reserveRight={!full}
               willFail={scenario.brokenFeeds && !!active?.broken}
@@ -1082,6 +1101,7 @@ export default function DrivePage({ visible = true }) {
             <b>{speed != null ? Math.round(speed) : "--"}</b>
             <small>km/h</small>
           </Speed>
+          <VoiceAssistant getState={getVoiceState} bottom={sideBottom + 118} onOpenChange={setVoiceOpen} />
           {ahead.all.length ? (
             <SideBtns style={{ bottom: sideBottom + 58 }}>
               <PillBtn type="button" onClick={() => setListOpen(true)}>

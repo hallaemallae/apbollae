@@ -12,6 +12,7 @@ dist/
 
 # 로컬 프록시 ITS 사용량 기록
 sorc/server/.its-usage.json
+sorc/server/.ai-usage.json
 
 # UTIC CCTV 목록 저장본(학교 망에서 받음, 원본에 접속 정보가 들어 있을 수 있다)
 sorc/server/.utic-*
