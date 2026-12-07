@@ -10,6 +10,7 @@
 //           ↑ 세 주소 모두 UTIC_API_KEY 가 있으면 경찰청 UTIC 도시 CCTV 를 섞는다(source: "utic", 하루 1회 받아 server/.utic-cctvs.json 에 저장)
 //         http://localhost:8787/api/utic/stream?id=L010325   UTIC 영상 — 재생할 때 스트림 번호를 한 대만 조회해 HLS 주소로 302(server/.utic-streams.json 에 저장)
 //         http://localhost:8787/api/links?tile=<ty>_<tx>   표준노드링크 타일(맵매칭용, ITS 호출 없음)
+//         http://localhost:8787/api/tts?text=   음성 비서의 말 → WAV(윈도우 한국어 음성 Heami)
 //         POST http://localhost:8787/api/ai/explain   음성 비서 — { image(JPEG base64), context } → { text } (ANTHROPIC_API_KEY 필요)
 //           타일은 server/nodelink/build-tiles.py 로 data/nodelink/tiles 에 만들어 둔다
 //
@@ -25,6 +26,7 @@ const { inKorea, inBox, cellOf, createLoaders, createAround } = require("./funct
 const { createUticList, createUticStreams } = require("./functions/uticCore");
 const { searchPlaces, getRoute } = require("./functions/kakaoCore");
 const ai = require("./aiExplain.cjs");
+const tts = require("./tts.cjs");
 
 const PORT = Number(process.env.PROXY_PORT || 8787);
 const LIMIT = Number(process.env.ITS_MONTHLY_LIMIT || 900);
@@ -99,6 +101,19 @@ http
     }
 
     if (req.method !== "GET") return send(404, { error: "not_found" });
+
+    // 음성 비서의 말 → WAV(윈도우 한국어 음성). 폰 브라우저 음성 합성이 소리를 막을 때 쓴다(tts.cjs)
+    if (/\/tts\/?$/.test(url.pathname)) {
+      if (!tts.enabled()) return send(503, { error: "no_tts" });
+      try {
+        const wav = await tts.synthesize(url.searchParams.get("text"));
+        res.writeHead(200, { "Content-Type": "audio/wav", "Content-Length": wav.length, "Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=3600" });
+        return res.end(wav);
+      } catch (err) {
+        console.error("[tts]", err.message);
+        return send(err.message === "NO_TEXT" ? 400 : 500, { error: "tts_failed" });
+      }
+    }
 
     // 표준노드링크 타일 — gzip 파일을 그대로 흘려보낸다(브라우저가 푼다)
     if (/\/links\/?$/.test(url.pathname)) {

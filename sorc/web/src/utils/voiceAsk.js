@@ -200,7 +200,7 @@ export function loadKoVoice(timeoutMs = 1500) {
 }
 
 /** 말하기. 끝나면(또는 못 하면) resolve */
-export async function speak(text) {
+async function speakBrowser(text) {
   if (!canSpeak() || !text) return;
   const voice = await loadKoVoice();
   return new Promise((resolve) => {
@@ -224,11 +224,58 @@ export async function speak(text) {
   });
 }
 
+// ── 서버 음성(사무실 PC 윈도우 한국어 음성 → WAV) ──
+// 안드로이드 크롬은 브라우저 음성 합성을 "누른 순간"이 아니면 막는다. <audio> 는 한 번 누른 뒤에는 재생을 허락하므로
+// 마이크를 누를 때 같은 <audio> 를 무음으로 한 번 틀어 두고(primeSpeech), 그 뒤의 말은 서버가 만든 WAV 로 튼다.
+const SILENT_WAV = "data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSADAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==";
+let player = null;
+let currentStop = null;
+
+/** 서버 음성으로 말하기. 실패하면 false */
+function speakServer(text) {
+  return new Promise((resolve) => {
+    if (!player) return resolve(false);
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(guard);
+      player.onended = player.onerror = null;
+      currentStop = null;
+      resolve(ok);
+    };
+    const guard = setTimeout(() => finish(true), 4000 + text.length * 200);
+    currentStop = () => finish(true);
+    player.onended = () => finish(true);
+    player.onerror = () => finish(false);
+    player.src = `/api/tts?text=${encodeURIComponent(text)}`;
+    player.play().catch((e) => {
+      console.warn("[voice] 서버 음성 재생 실패:", e.message);
+      finish(false);
+    });
+  });
+}
+
+/** 말하기 — 서버 음성 먼저, 안 되면 브라우저 음성 합성. 끝나면 resolve */
+export async function speak(text) {
+  if (!text) return;
+  if (await speakServer(text)) return;
+  await speakBrowser(text);
+}
+
 /**
  * 모바일 크롬은 사용자가 누른 그 순간(클릭 처리 안)에 음성 합성을 한 번 시작해야 뒤에 오는 말도 소리를 낸다.
  * 마이크 버튼을 누를 때 소리 없는 짧은 말을 먼저 걸어 둔다.
  */
 export function primeSpeech() {
+  // 서버 음성용 <audio> — 누른 순간 무음을 한 번 틀어 재생을 허락받는다
+  try {
+    if (!player) player = new Audio();
+    player.src = SILENT_WAV;
+    player.play().catch(() => {});
+  } catch {
+    /* 오디오가 없는 환경 */
+  }
   if (!canSpeak()) return;
   const synth = window.speechSynthesis;
   synth.cancel();
@@ -244,6 +291,10 @@ export function primeSpeech() {
 }
 
 export function stopSpeaking() {
+  if (player) {
+    player.pause();
+    currentStop?.();
+  }
   if (canSpeak()) window.speechSynthesis.cancel();
 }
 
