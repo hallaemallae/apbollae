@@ -228,7 +228,7 @@ export default function VoiceAssistant({ getState, bottom, onOpenChange }) {
 
       // 1) 바로 대답부터(기다리는 몇 초를 채운다)
       setPhase("looking");
-      const said = speak(preface(target, cams));
+      const said = speak(preface(target, cams, s.jam));
 
       // 2) CCTV 띄우기(영상 주소가 없는 전국 목록 CCTV 는 받아 온다)
       const resolve = async (c) => (c && !c.url && s.data === "live" ? fetchCctv(c.id, { data: s.data }).catch(() => null) : c);

@@ -242,8 +242,11 @@ export function fallbackAnswer(summary, flow = null) {
 }
 
 /** 질문 전에 바로 하는 말(AI 를 기다리는 몇 초를 채운다) */
-export function preface(target, cams = []) {
-  if (cams.length > 1) return forSpeech(`네, ${dist(cams[0].km)} 앞부터 정체 구간 CCTV ${cams.length}곳을 확인해 볼게요.`);
+export function preface(target, cams = [], jam = null) {
+  if (cams.length > 1) {
+    const from = jam ? (jam.startKm < 0.1 ? "지금부터" : `${dist(jam.startKm)} 앞부터`) : "앞";
+    return forSpeech(`네, ${from} 이어지는 정체 구간 CCTV ${cams.length}곳을 확인해 볼게요.`);
+  }
   if (!target?.cctv) return "네, 앞 상황을 확인해 볼게요.";
   const where = target.km != null ? `${dist(target.km)} 앞` : "앞";
   return forSpeech(target.why === "ahead" ? `네, ${where} CCTV를 확인해 볼게요.` : `네, ${where} 정체 구간 CCTV를 확인해 볼게요.`);
