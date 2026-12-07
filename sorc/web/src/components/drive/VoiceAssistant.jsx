@@ -30,7 +30,7 @@ const pulse = keyframes`
 
 const MicBtn = styled.button`
   position: absolute;
-  right: 12px;
+  left: 18px; /* 속도 표시(left 12, 폭 72) 가운데 아래 */
   z-index: 7;
   width: 60px;
   height: 60px;

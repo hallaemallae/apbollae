@@ -1097,11 +1097,12 @@ export default function DrivePage({ visible = true }) {
 
       {!noHeading ? (
         <>
-          <Speed style={{ bottom: sideBottom + 26 }} aria-label={speed != null ? `시속 ${Math.round(speed)}킬로미터` : "속도 확인 중"}>
+          <Speed style={{ bottom: sideBottom + 66 }} aria-label={speed != null ? `시속 ${Math.round(speed)}킬로미터` : "속도 확인 중"}>
             <b>{speed != null ? Math.round(speed) : "--"}</b>
             <small>km/h</small>
           </Speed>
-          <VoiceAssistant getState={getVoiceState} bottom={sideBottom + 118} onOpenChange={setVoiceOpen} />
+          {/* 마이크는 속도(키로수) 바로 아래 — 왼손 엄지가 닿는 자리 */}
+          <VoiceAssistant getState={getVoiceState} bottom={sideBottom} onOpenChange={setVoiceOpen} />
           {ahead.all.length ? (
             <SideBtns style={{ bottom: sideBottom + 58 }}>
               <PillBtn type="button" onClick={() => setListOpen(true)}>
