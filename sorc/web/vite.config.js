@@ -1,14 +1,14 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// RN 셸(mobile-shell)의 __DEV__ webUrl 이 http://<PC IP>:3001 을 바라본다(할래말래 3000 과 겹치지 않게).
+// /api 는 프록시(server/dev-proxy.cjs, 8787)로 넘긴다. 프록시는 ITS·UTIC 허용 IP(학교 내 사무실 PC)에서만 데이터를 받는다.
+//   개발: npm run dev     (3001, 고칠 때마다 바로 반영)
+//   운영: npm run serve   (빌드본을 3001 로 서빙 — 사무실 PC 를 국내 IP 서버로 쓸 때)
+const api = { "/api": { target: "http://127.0.0.1:8787", changeOrigin: true } };
+
 export default defineConfig({
   plugins: [react()],
-  server: {
-    port: 3001,
-    host: true,
-    // 실제 ITS 데이터: /api 를 내 PC 의 로컬 프록시(npm run proxy, 8787)로 넘긴다.
-    // 폰(RN WebView)에서도 http://<PC IP>:3001/api 로 같은 길을 탄다.
-    proxy: { "/api": { target: "http://127.0.0.1:8787", changeOrigin: true } },
-  },
+  server: { port: 3001, host: true, proxy: api },
+  // allowedHosts: Cloudflare 터널(https://*.trycloudflare.com)로 들어오는 요청도 받는다.
+  preview: { port: 3001, host: true, proxy: api, allowedHosts: [".trycloudflare.com"] },
 });

@@ -9,6 +9,7 @@
     "prebuild": "node scripts/build-oss-licenses.mjs",
     "build-oss-licenses": "node scripts/build-oss-licenses.mjs",
     "preview": "vite preview --host",
+    "serve": "vite build && vite preview",
     "proxy": "node --env-file-if-exists=../server/.env ../server/dev-proxy.cjs"
   },
   "dependencies": {
