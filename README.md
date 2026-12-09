@@ -129,6 +129,12 @@ Firebase (Auth · Firestore): 로그인 · 약관 동의
 - 사용한 오픈소스와 라이선스는 앱의 **오픈소스 라이선스 화면**에 모두 고지합니다 (`sorc/web/public/oss-licenses.json`, 빌드 때 자동 생성).
 - 원본 오픈소스는 고치지 않고 사용했습니다.
 
+### 이 프로젝트의 라이선스
+[![CC BY-NC-ND 4.0](https://licensebuttons.net/l/by-nc-nd/4.0/88x31.png)](https://creativecommons.org/licenses/by-nc-nd/4.0/deed.ko)
+
+이 저장소의 결과물(소스코드 · 문서 · 발표 자료 · 시연 영상)은 **[크리에이티브 커먼즈 저작자 표시-비영리-변경금지 4.0 국제 라이선스(CC BY-NC-ND 4.0)](https://creativecommons.org/licenses/by-nc-nd/4.0/deed.ko)** 를 따릅니다.
+출처(팀 졸업하자 · 앞볼래)를 밝히면 비영리 목적으로 그대로 공유할 수 있지만, 상업적으로 이용하거나 고쳐서 배포할 수는 없습니다. 위에 적은 외부 오픈소스는 각자의 라이선스를 따릅니다.
+
 ## 8. 팀 구성 및 역할
 | 이름 | 역할 | 담당 |
 |---|---|---|
